@@ -6,7 +6,7 @@ namespace GitLabIndicatorWin;
 // Mirrors the macOS AppModel behavior.
 public sealed class TrayApp : ApplicationContext
 {
-    public string Version => "0.1.5";
+    public string Version => "0.1.6";
     public AppConfig Config { get; private set; }
     public Dictionary<Guid, RepoAssessment> Assessments { get; } = new();
     public HashSet<Guid> ExpandedProjects { get; } = new();

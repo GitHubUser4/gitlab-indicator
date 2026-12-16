@@ -38,6 +38,10 @@ public sealed class PanelForm : Form
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         TopMost = true;
+        // Without Manual, the default WindowsDefaultLocation makes
+        // the first Show() ignore our Location and drop the panel
+        // mid-screen; later shows keep the set position.
+        StartPosition = FormStartPosition.Manual;
         AutoScaleMode = AutoScaleMode.None;
         Width = PanelWidth;
         BackColor = Theme.Background;
@@ -82,6 +86,12 @@ public sealed class PanelForm : Form
         Height = (int)Math.Round(Math.Min(MaxPanelHeight, ContentHeight + FooterHeight + 16) * ScaleFactor);
         Location = new Point(area.Right - Width - 12, area.Bottom - Height - 12);
         Show();
+        // After the first Show the handle exists and DeviceDpi is
+        // real; re-anchor once so a scaled first placement cannot
+        // drift away from the tray corner.
+        Width = (int)Math.Round(PanelWidth * ScaleFactor);
+        Height = (int)Math.Round(Math.Min(MaxPanelHeight, ContentHeight + FooterHeight + 16) * ScaleFactor);
+        Location = new Point(area.Right - Width - 12, area.Bottom - Height - 12);
         Activate();
         Invalidate();
     }
