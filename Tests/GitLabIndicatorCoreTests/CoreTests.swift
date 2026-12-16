@@ -24,7 +24,7 @@ struct StateMappingTests {
     @Test func failedIsFailedWithDetail() {
         let result = StateMapper.assess(pipelines: [pipeline("failed")])
         #expect(result.state == .failed)
-        #expect(result.detail == "прошлый билд упал, залит не последний")
+        #expect(result.detail == "прошлый билд упал, залит последний успешный")
     }
 
     @Test func canceledIsAttention() {
@@ -179,9 +179,9 @@ struct ProjectStatusLineTests {
     @Test func failedBeatsUnavailableInLine() {
         let line = StateMapper.projectStatusLine(entries: [
             (name: "frontend", assessment: RepoAssessment(state: .unavailable, detail: "нет связи с GitLab")),
-            (name: "backend", assessment: RepoAssessment(state: .failed, detail: "прошлый билд упал, залит не последний"))
+            (name: "backend", assessment: RepoAssessment(state: .failed, detail: "прошлый билд упал, залит последний успешный"))
         ])
-        #expect(line == "backend: прошлый билд упал, залит не последний")
+        #expect(line == "backend: прошлый билд упал, залит последний успешный")
     }
 
     @Test func buildingNamesBuildingRepository() {

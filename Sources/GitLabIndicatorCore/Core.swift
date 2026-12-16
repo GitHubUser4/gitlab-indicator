@@ -153,7 +153,7 @@ public enum StateMapper {
         case "success":
             return RepoAssessment(state: .success, detail: nil, pipeline: pipeline)
         case "failed":
-            return RepoAssessment(state: .failed, detail: "прошлый билд упал, залит не последний", pipeline: pipeline)
+            return RepoAssessment(state: .failed, detail: "прошлый билд упал, залит последний успешный", pipeline: pipeline)
         case "canceled":
             return RepoAssessment(state: .attention, detail: "сборка отменена", pipeline: pipeline)
         case "manual":

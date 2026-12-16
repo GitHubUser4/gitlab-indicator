@@ -87,7 +87,7 @@ struct PanelView: View {
 
     private var footer: some View {
         HStack(spacing: 10) {
-            Text("Версия 0.5.1")
+            Text("Версия 0.5.2")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             if model.isStale {
@@ -278,7 +278,7 @@ func stateText(_ assessment: RepoAssessment?) -> String {
     case .building:
         return assessment.detail ?? "идёт сборка"
     case .failed:
-        return assessment.detail ?? "прошлый билд упал, залит не последний"
+        return assessment.detail ?? "прошлый билд упал, залит последний успешный"
     case .attention:
         return assessment.detail ?? "нужно внимание"
     case .unavailable:
