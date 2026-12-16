@@ -11,7 +11,14 @@ public sealed class PanelForm : Form
     private readonly TrayApp _app;
     private readonly ToolTip _toolTip = new();
     private readonly List<Row> _rows = new();
+    private readonly List<int> _rowHeights = new();
     private int _hoverRow = -1;
+
+    // All layout below is in logical units; the form scales itself
+    // by the monitor DPI so text and circles stay crisp at 125-200%.
+    private float ScaleFactor => DeviceDpi / 96f;
+    private int LogicalHeight => (int)Math.Round(Height / ScaleFactor);
+    private Point Logical(Point point) => new((int)(point.X / ScaleFactor), (int)(point.Y / ScaleFactor));
     private int _scrollOffset;
     private DateTime _hiddenByDeactivateAt = DateTime.MinValue;
     private const int PanelWidth = 380;
@@ -31,8 +38,9 @@ public sealed class PanelForm : Form
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         TopMost = true;
+        AutoScaleMode = AutoScaleMode.None;
         Width = PanelWidth;
-        BackColor = Color.White;
+        BackColor = Theme.Background;
         DoubleBuffered = true;
         MouseMove += OnMouseMove;
         MouseLeave += (_, _) => SetHover(-1);
@@ -54,12 +62,12 @@ public sealed class PanelForm : Form
         (DateTime.UtcNow - _hiddenByDeactivateAt).TotalMilliseconds < 300;
 
     private const int EmptyContentHeight = 132;
-    private Rectangle EmptyButtonRect => new(Width / 2 - 90, RowsTop + 88, 180, 30);
+    private Rectangle EmptyButtonRect => new(PanelWidth / 2 - 90, RowsTop + 88, 180, 30);
 
     private int ContentHeight => _app.Config.Projects.Count == 0
         ? EmptyContentHeight
-        : _rows.Sum(RowHeight);
-    private int ViewportHeight => Height - FooterHeight - RowsTop - 8;
+        : _rowHeights.Sum();
+    private int ViewportHeight => LogicalHeight - FooterHeight - RowsTop - 8;
     private int MaxScrollOffset => Math.Max(0, ContentHeight - ViewportHeight);
 
     public void ShowNearTray()
@@ -69,7 +77,9 @@ public sealed class PanelForm : Form
         // The tray may live on a secondary monitor: anchor the panel
         // to the screen under the cursor, not always the primary one.
         var area = Screen.FromPoint(Cursor.Position).WorkingArea;
-        Height = Math.Min(MaxPanelHeight, ContentHeight + FooterHeight + 16);
+        BackColor = Theme.Background;
+        Width = (int)Math.Round(PanelWidth * ScaleFactor);
+        Height = (int)Math.Round(Math.Min(MaxPanelHeight, ContentHeight + FooterHeight + 16) * ScaleFactor);
         Location = new Point(area.Right - Width - 12, area.Bottom - Height - 12);
         Show();
         Activate();
@@ -88,7 +98,7 @@ public sealed class PanelForm : Form
     // panel height matched to the content, bottom edge anchored.
     private void ResizeToContent()
     {
-        var desired = Math.Min(MaxPanelHeight, ContentHeight + FooterHeight + 16);
+        var desired = (int)Math.Round(Math.Min(MaxPanelHeight, ContentHeight + FooterHeight + 16) * ScaleFactor);
         if (desired == Height) return;
         var bottom = Bottom;
         Height = desired;
@@ -100,33 +110,53 @@ public sealed class PanelForm : Form
     {
         if (MaxScrollOffset == 0) return;
         _scrollOffset = Math.Clamp(_scrollOffset - Math.Sign(e.Delta) * 40, 0, MaxScrollOffset);
-        SetHover(RowIndexAt(e.Y));
+        SetHover(RowIndexAt(Logical(e.Location).Y));
         Invalidate();
     }
 
-    private int RowHeight(Row row) => row is ProjectRow ? ProjectRowHeight : RepoRowHeight;
+    private int RowHeight(int index) => _rowHeights[index];
 
     private void RebuildRows()
     {
         _rows.Clear();
+        _rowHeights.Clear();
+        using var statusFont = new Font("Segoe UI", 9.5f);
         foreach (var project in _app.Config.Projects)
         {
             _rows.Add(new ProjectRow(project));
+            _rowHeights.Add(ProjectRowHeight);
             if (_app.ExpandedProjects.Contains(project.Id))
             {
                 foreach (var repo in project.Repositories)
+                {
                     _rows.Add(new RepoRow(project, repo));
+                    _rowHeights.Add(MeasureRepoRowHeight(repo, statusFont));
+                }
             }
         }
     }
 
+    // Long status texts wrap to a second line instead of being
+    // ellipsized into "залит последни...".
+    private int MeasureRepoRowHeight(RepositoryConfig repo, Font statusFont)
+    {
+        var assessment = _app.Assessments.GetValueOrDefault(repo.Id);
+        var time = StateMapper.RelativeTime(assessment?.Pipeline?.UpdatedAt);
+        var timeWidth = time.Length > 0
+            ? TextRenderer.MeasureText(time, statusFont).Width
+            : 0;
+        var available = PanelWidth - 64 - 14 - timeWidth - 8;
+        var statusWidth = TextRenderer.MeasureText(StateMapper.StateText(assessment), statusFont).Width;
+        return statusWidth > available ? RepoRowHeight + 18 : RepoRowHeight;
+    }
+
     private int RowIndexAt(int y)
     {
-        if (y >= Height - FooterHeight) return -1;
+        if (y >= LogicalHeight - FooterHeight) return -1;
         var top = RowsTop - _scrollOffset;
         for (var i = 0; i < _rows.Count; i++)
         {
-            var height = RowHeight(_rows[i]);
+            var height = RowHeight(i);
             if (y >= top && y < top + height) return i;
             top += height;
         }
@@ -158,31 +188,33 @@ public sealed class PanelForm : Form
 
     private void OnMouseMove(object? sender, MouseEventArgs e)
     {
+        var point = Logical(e.Location);
         if (_app.Config.Projects.Count == 0)
         {
-            Cursor = EmptyButtonRect.Contains(e.Location) ? Cursors.Hand : Cursors.Default;
+            Cursor = EmptyButtonRect.Contains(point) ? Cursors.Hand : Cursors.Default;
             return;
         }
-        SetHover(RowIndexAt(e.Y));
+        SetHover(RowIndexAt(point.Y));
     }
 
     private void OnMouseClick(object? sender, MouseEventArgs e)
     {
+        var point = Logical(e.Location);
         // Footer buttons.
-        if (e.Y >= Height - FooterHeight)
+        if (point.Y >= LogicalHeight - FooterHeight)
         {
-            if (e.X > Width - 90) { _app.ExitApp(); return; }
-            if (e.X > Width - 180) { Hide(); _app.OpenSettings(); return; }
-            if (e.X > Width - 270) { _ = _app.RefreshNowAsync(); return; }
+            if (point.X > PanelWidth - 90) { _app.ExitApp(); return; }
+            if (point.X > PanelWidth - 180) { Hide(); _app.OpenSettings(); return; }
+            if (point.X > PanelWidth - 270) { _ = _app.RefreshNowAsync(); return; }
             return;
         }
-        if (_app.Config.Projects.Count == 0 && EmptyButtonRect.Contains(e.Location))
+        if (_app.Config.Projects.Count == 0 && EmptyButtonRect.Contains(point))
         {
             Hide();
             _app.OpenSettings();
             return;
         }
-        var index = RowIndexAt(e.Y);
+        var index = RowIndexAt(point.Y);
         if (index < 0) return;
         switch (_rows[index])
         {
@@ -254,27 +286,28 @@ public sealed class PanelForm : Form
     {
         base.OnPaint(e);
         var g = e.Graphics;
-        g.Clear(Color.White);
-        using var borderPen = new Pen(Color.FromArgb(0xD0, 0xD0, 0xD0));
-        g.DrawRectangle(borderPen, 0, 0, Width - 1, Height - 1);
+        g.ScaleTransform(ScaleFactor, ScaleFactor);
+        g.Clear(Theme.Background);
+        using var borderPen = new Pen(Theme.Border);
+        g.DrawRectangle(borderPen, 0, 0, PanelWidth - 1, LogicalHeight - 1);
 
         using var projectFont = new Font("Segoe UI", 11f, FontStyle.Bold);
         using var repoFont = new Font("Segoe UI", 10.5f, FontStyle.Bold);
         using var statusFont = new Font("Segoe UI", 9.5f);
-        using var primaryBrush = new SolidBrush(Color.FromArgb(0x1A, 0x1A, 0x1A));
-        using var secondaryBrush = new SolidBrush(Color.FromArgb(0x66, 0x66, 0x66));
-        using var hoverBrush = new SolidBrush(Color.FromArgb(0x14, 0x00, 0x00, 0x00));
+        using var primaryBrush = new SolidBrush(Theme.PrimaryText);
+        using var secondaryBrush = new SolidBrush(Theme.SecondaryText);
+        using var hoverBrush = new SolidBrush(Theme.Hover);
 
         // Rows scroll inside the viewport above the footer; long
-        // texts are ellipsized so they never run under the time.
-        var footerY = Height - FooterHeight;
-        g.SetClip(new Rectangle(0, RowsTop, Width, footerY - RowsTop));
+        // texts wrap or ellipsize so they never run under the time.
+        var footerY = LogicalHeight - FooterHeight;
+        g.SetClip(new Rectangle(0, RowsTop, PanelWidth, footerY - RowsTop));
         var y = RowsTop - _scrollOffset;
         for (var i = 0; i < _rows.Count; i++)
         {
-            var height = RowHeight(_rows[i]);
+            var height = RowHeight(i);
             if (i == _hoverRow && _rows[i] is RepoRow)
-                g.FillRectangle(hoverBrush, 6, y + 2, Width - 12, height - 4);
+                g.FillRectangle(hoverBrush, 6, y + 2, PanelWidth - 12, height - 4);
 
             switch (_rows[i])
             {
@@ -285,16 +318,16 @@ public sealed class PanelForm : Form
                         _app.ProjectState(project), _app.Config.StateSymbolsEnabled, _app.ArcRotation);
                     var time = StateMapper.RelativeTime(_app.ProjectLastUpdate(project));
                     var timeWidth = time.Length > 0 ? g.MeasureString(time, statusFont).Width : 0;
-                    g.DrawString(Truncate(g, project.Name, projectFont, Width - 46 - 34 - timeWidth - 8),
+                    g.DrawString(Truncate(g, project.Name, projectFont, PanelWidth - 46 - 34 - timeWidth - 8),
                         projectFont, primaryBrush, 46, y + 4);
                     var verdict = StateMapper.ProjectVerdictLine(_app.ProjectState(project));
                     if (verdict is not null)
-                        g.DrawString(Truncate(g, verdict, statusFont, Width - 46 - 14),
+                        g.DrawString(Truncate(g, verdict, statusFont, PanelWidth - 46 - 14),
                             statusFont, secondaryBrush, 46, y + 24);
                     if (time.Length > 0)
-                        g.DrawString(time, statusFont, secondaryBrush, Width - timeWidth - 34, y + 8);
+                        g.DrawString(time, statusFont, secondaryBrush, PanelWidth - timeWidth - 34, y + 8);
                     var chevron = _app.ExpandedProjects.Contains(project.Id) ? "⌄" : "›";
-                    g.DrawString(chevron, projectFont, secondaryBrush, Width - 26, y + 8);
+                    g.DrawString(chevron, projectFont, secondaryBrush, PanelWidth - 26, y + 8);
                     break;
                 }
                 case RepoRow repoRow:
@@ -305,13 +338,14 @@ public sealed class PanelForm : Form
                         assessment?.State, _app.Config.StateSymbolsEnabled, _app.ArcRotation);
                     var time = StateMapper.RelativeTime(assessment?.Pipeline?.UpdatedAt);
                     var timeWidth = time.Length > 0 ? g.MeasureString(time, statusFont).Width : 0;
-                    var textWidth = Width - 64 - 14 - timeWidth - 8;
+                    var textWidth = PanelWidth - 64 - 14 - timeWidth - 8;
                     g.DrawString(Truncate(g, repo.DisplayName, repoFont, textWidth),
                         repoFont, primaryBrush, 64, y + 5);
-                    g.DrawString(Truncate(g, StateMapper.StateText(assessment), statusFont, textWidth),
-                        statusFont, secondaryBrush, 64, y + 25);
+                    var statusFormat = new StringFormat { Trimming = StringTrimming.EllipsisCharacter };
+                    g.DrawString(StateMapper.StateText(assessment), statusFont, secondaryBrush,
+                        new RectangleF(64, y + 25, textWidth, height - 25), statusFormat);
                     if (time.Length > 0)
-                        g.DrawString(time, statusFont, secondaryBrush, Width - timeWidth - 14, y + 14);
+                        g.DrawString(time, statusFont, secondaryBrush, PanelWidth - timeWidth - 14, y + 14);
                     break;
                 }
             }
@@ -323,13 +357,13 @@ public sealed class PanelForm : Form
             // Empty state: hollow circle, two centered lines and a
             // real button into settings, instead of one line of text
             // colliding with the footer.
-            IconDrawing.DrawStateCircle(g, new RectangleF(Width / 2 - 15, RowsTop + 8, 30, 30),
+            IconDrawing.DrawStateCircle(g, new RectangleF(PanelWidth / 2 - 15, RowsTop + 8, 30, 30),
                 null, false, 0);
             var centered = new StringFormat { Alignment = StringAlignment.Center };
             g.DrawString("Проектов пока нет", projectFont, primaryBrush,
-                new RectangleF(0, RowsTop + 44, Width, 22), centered);
+                new RectangleF(0, RowsTop + 44, PanelWidth, 22), centered);
             g.DrawString("Добавь первый проект в настройках", statusFont, secondaryBrush,
-                new RectangleF(0, RowsTop + 66, Width, 20), centered);
+                new RectangleF(0, RowsTop + 66, PanelWidth, 20), centered);
             using var buttonBrush = new SolidBrush(Color.FromArgb(0x1F, 0x75, 0xCB));
             g.FillRectangle(buttonBrush, EmptyButtonRect);
             using var buttonTextBrush = new SolidBrush(Color.White);
@@ -345,16 +379,16 @@ public sealed class PanelForm : Form
             var thumbHeight = Math.Max(24, trackHeight * ViewportHeight / Math.Max(1, ContentHeight));
             var thumbY = RowsTop + 4 + (trackHeight - thumbHeight) * _scrollOffset / MaxScrollOffset;
             using var thumbBrush = new SolidBrush(Color.FromArgb(0xB8, 0xB8, 0xB8));
-            g.FillRectangle(thumbBrush, Width - 7, thumbY, 4, thumbHeight);
+            g.FillRectangle(thumbBrush, PanelWidth - 7, thumbY, 4, thumbHeight);
         }
 
         // Footer: text labels instead of glyphs, so nothing depends
         // on symbol-font fallback. Click zones match the labels.
-        g.DrawLine(borderPen, 0, footerY, Width, footerY);
+        g.DrawLine(borderPen, 0, footerY, PanelWidth, footerY);
         g.DrawString($"Версия {_app.Version}", statusFont, secondaryBrush, 12, footerY + 11);
-        g.DrawString("Обновить", statusFont, secondaryBrush, Width - 262, footerY + 11);
-        g.DrawString("Настройки", statusFont, secondaryBrush, Width - 172, footerY + 11);
-        g.DrawString("Выход", statusFont, primaryBrush, Width - 74, footerY + 11);
+        g.DrawString("Обновить", statusFont, secondaryBrush, PanelWidth - 262, footerY + 11);
+        g.DrawString("Настройки", statusFont, secondaryBrush, PanelWidth - 172, footerY + 11);
+        g.DrawString("Выход", statusFont, primaryBrush, PanelWidth - 74, footerY + 11);
     }
 
     private static string Truncate(Graphics g, string text, Font font, float maxWidth)

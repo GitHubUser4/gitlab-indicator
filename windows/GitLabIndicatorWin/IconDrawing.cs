@@ -48,21 +48,23 @@ public static class IconDrawing
         {
             g.FillEllipse(brush, rect);
         }
-        using (var pen = new Pen(border, Math.Max(1f, rect.Width * 0.06f)))
+        using (var pen = new Pen(border, Math.Max(1f, rect.Width * 0.07f)))
         {
             var inset = pen.Width / 2;
             g.DrawEllipse(pen, rect.X + inset, rect.Y + inset, rect.Width - pen.Width, rect.Height - pen.Width);
         }
-        // Soft top highlight.
-        var highlight = new RectangleF(rect.X + rect.Width * 0.18f, rect.Y + rect.Height * 0.08f, rect.Width * 0.64f, rect.Height * 0.42f);
-        using (var brush = new SolidBrush(Color.FromArgb((int)(70 * alpha), Color.White)))
+        // Soft top highlight; skipped at tray sizes, where it only
+        // washes the color out.
+        if (rect.Width >= 28)
         {
+            var highlight = new RectangleF(rect.X + rect.Width * 0.18f, rect.Y + rect.Height * 0.08f, rect.Width * 0.64f, rect.Height * 0.42f);
+            using var brush = new SolidBrush(Color.FromArgb((int)(70 * alpha), Color.White));
             g.FillEllipse(brush, highlight);
         }
 
         if (!showSymbol) return;
         var glyphColor = Color.FromArgb((int)(255 * alpha), Color.White);
-        using var glyphPen = new Pen(glyphColor, Math.Max(2.2f, rect.Width * 0.13f))
+        using var glyphPen = new Pen(glyphColor, Math.Max(1.6f, rect.Width * 0.14f))
         {
             StartCap = LineCap.Round,
             EndCap = LineCap.Round
@@ -123,26 +125,47 @@ public static class IconDrawing
     /// own tray icon at full size (0.1.3).
     public static Icon BuildProjectIcon(RepoState? state, bool showSymbol, float rotationDegrees, bool blinkDimmed)
     {
-        const int size = 64;
-        using var bitmap = new Bitmap(size, size);
-        using (var g = Graphics.FromImage(bitmap))
+        // Multi-resolution ICO: Windows picks the frame matching the
+        // display DPI instead of downscaling one big bitmap, and the
+        // circle runs edge to edge so it reads as large as the tray
+        // slot allows.
+        var sizes = new[] { 16, 20, 24, 32, 48, 64 };
+        var frames = new List<byte[]>();
+        foreach (var size in sizes)
         {
-            g.Clear(Color.Transparent);
-            var alpha = blinkDimmed && state == RepoState.Building ? 0.35f : 1f;
-            DrawStateCircle(g, new RectangleF(4, 4, size - 8, size - 8), state, showSymbol, rotationDegrees, alpha);
+            using var bitmap = new Bitmap(size, size);
+            using (var g = Graphics.FromImage(bitmap))
+            {
+                g.Clear(Color.Transparent);
+                var alpha = blinkDimmed && state == RepoState.Building ? 0.35f : 1f;
+                DrawStateCircle(g, new RectangleF(0.5f, 0.5f, size - 1, size - 1), state, showSymbol, rotationDegrees, alpha);
+            }
+            using var png = new MemoryStream();
+            bitmap.Save(png, System.Drawing.Imaging.ImageFormat.Png);
+            frames.Add(png.ToArray());
         }
-        var handle = bitmap.GetHicon();
-        try
-        {
-            using var icon = Icon.FromHandle(handle);
-            return (Icon)icon.Clone();
-        }
-        finally
-        {
-            DestroyIcon(handle);
-        }
-    }
 
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern bool DestroyIcon(IntPtr handle);
+        using var ico = new MemoryStream();
+        using var writer = new BinaryWriter(ico);
+        writer.Write((ushort)0); // reserved
+        writer.Write((ushort)1); // icon type
+        writer.Write((ushort)frames.Count);
+        var offset = 6 + 16 * frames.Count;
+        for (var i = 0; i < frames.Count; i++)
+        {
+            writer.Write((byte)sizes[i]); // width
+            writer.Write((byte)sizes[i]); // height
+            writer.Write((byte)0);        // palette colors
+            writer.Write((byte)0);        // reserved
+            writer.Write((ushort)1);      // planes
+            writer.Write((ushort)32);     // bits per pixel
+            writer.Write(frames[i].Length);
+            writer.Write(offset);
+            offset += frames[i].Length;
+        }
+        foreach (var frame in frames) writer.Write(frame);
+        writer.Flush();
+        ico.Position = 0;
+        return new Icon(ico);
+    }
 }

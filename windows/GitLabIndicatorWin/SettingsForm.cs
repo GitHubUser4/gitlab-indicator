@@ -87,10 +87,9 @@ public sealed class SettingsForm : Form
         y += 32;
 
         AddLabel("Проекты и репозитории", ref y);
-        _tree.SetBounds(12, y, 420, 180);
-        _tree.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
+        _treeTop = y;
+        _tree.ImageList = BuildStateImageList();
         Controls.Add(_tree);
-        y += 188;
 
         var addProject = MakeButton("＋ Проект", 12, y, 100);
         addProject.Click += OnAddProject;
@@ -100,11 +99,81 @@ public sealed class SettingsForm : Form
         edit.Click += OnEditSelected;
         var delete = MakeButton("✕ Удалить", 360, y, 80);
         delete.Click += OnDeleteSelected;
-        Controls.AddRange(new Control[] { addProject, addRepo, edit, delete });
+        _buttons = new[] { addProject, addRepo, edit, delete };
+        Controls.AddRange(_buttons);
 
+        ApplyTheme();
+        LayoutControls();
+        Resize += (_, _) => LayoutControls();
         RebuildTree();
         FormClosing += OnClosing;
     }
+
+    private int _treeTop;
+    private Button[] _buttons = Array.Empty<Button>();
+
+    // The tree fills the space between the fields and the button
+    // row; the buttons sit at the bottom edge, no dead blank area.
+    private void LayoutControls()
+    {
+        var buttonsY = ClientSize.Height - 38;
+        _tree.SetBounds(12, _treeTop, ClientSize.Width - 24, buttonsY - _treeTop - 8);
+        var x = 12;
+        foreach (var button in _buttons)
+        {
+            button.SetBounds(x, buttonsY, button.Width, 26);
+            x += button.Width + 6;
+        }
+        _baseUrlBox.Width = ClientSize.Width - 24;
+    }
+
+    private void ApplyTheme()
+    {
+        BackColor = Theme.Background;
+        foreach (Control control in Controls)
+        {
+            control.ForeColor = Theme.PrimaryText;
+            switch (control)
+            {
+                case TextBox box:
+                    box.BackColor = Theme.ControlBackground;
+                    box.BorderStyle = BorderStyle.FixedSingle;
+                    break;
+                case TreeView tree:
+                    tree.BackColor = Theme.ControlBackground;
+                    tree.BorderStyle = BorderStyle.FixedSingle;
+                    break;
+                case Button button when Theme.IsDark:
+                    button.FlatStyle = FlatStyle.Flat;
+                    button.BackColor = Theme.ControlBackground;
+                    button.FlatAppearance.BorderColor = Theme.Border;
+                    break;
+            }
+        }
+    }
+
+    private static ImageList BuildStateImageList()
+    {
+        var list = new ImageList { ImageSize = new Size(16, 16), ColorDepth = ColorDepth.Depth32Bit };
+        foreach (var state in new RepoState?[] { RepoState.Success, RepoState.Building, RepoState.Failed, RepoState.Attention, RepoState.Unavailable, null })
+        {
+            var bitmap = new Bitmap(16, 16);
+            using var g = Graphics.FromImage(bitmap);
+            IconDrawing.DrawStateCircle(g, new RectangleF(0.5f, 0.5f, 15, 15), state, true, 0);
+            list.Images.Add(bitmap);
+        }
+        return list;
+    }
+
+    private static int StateImageIndex(RepoState? state) => state switch
+    {
+        RepoState.Success => 0,
+        RepoState.Building => 1,
+        RepoState.Failed => 2,
+        RepoState.Attention => 3,
+        RepoState.Unavailable => 4,
+        _ => 5
+    };
 
     private void AddLabel(string text, ref int y)
     {
@@ -118,7 +187,6 @@ public sealed class SettingsForm : Form
     {
         var button = new Button { Text = text };
         button.SetBounds(x, y, width, 26);
-        button.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
         return button;
     }
 
@@ -144,11 +212,18 @@ public sealed class SettingsForm : Form
         _tree.Nodes.Clear();
         foreach (var project in _app.Config.Projects)
         {
-            var node = new TreeNode(project.Name) { Tag = project };
+            var projectIndex = StateImageIndex(_app.ProjectState(project));
+            var node = new TreeNode(project.Name) { Tag = project, ImageIndex = projectIndex, SelectedImageIndex = projectIndex };
             foreach (var repo in project.Repositories)
             {
                 var assessment = _app.Assessments.GetValueOrDefault(repo.Id);
-                node.Nodes.Add(new TreeNode($"{repo.DisplayName} — {StateMapper.StateText(assessment)}") { Tag = repo });
+                var repoIndex = StateImageIndex(assessment?.State);
+                node.Nodes.Add(new TreeNode($"{repo.DisplayName} — {StateMapper.StateText(assessment)}")
+                {
+                    Tag = repo,
+                    ImageIndex = repoIndex,
+                    SelectedImageIndex = repoIndex
+                });
             }
             node.Expand();
             _tree.Nodes.Add(node);
@@ -162,12 +237,21 @@ public sealed class SettingsForm : Form
     {
         foreach (TreeNode projectNode in _tree.Nodes)
         {
+            if (projectNode.Tag is ProjectConfig project)
+            {
+                var projectIndex = StateImageIndex(_app.ProjectState(project));
+                projectNode.ImageIndex = projectIndex;
+                projectNode.SelectedImageIndex = projectIndex;
+            }
             foreach (TreeNode repoNode in projectNode.Nodes)
             {
                 if (repoNode.Tag is RepositoryConfig repo)
                 {
                     var assessment = _app.Assessments.GetValueOrDefault(repo.Id);
                     repoNode.Text = $"{repo.DisplayName} — {StateMapper.StateText(assessment)}";
+                    var repoIndex = StateImageIndex(assessment?.State);
+                    repoNode.ImageIndex = repoIndex;
+                    repoNode.SelectedImageIndex = repoIndex;
                 }
             }
         }
