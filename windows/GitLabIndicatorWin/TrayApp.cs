@@ -6,7 +6,7 @@ namespace GitLabIndicatorWin;
 // Mirrors the macOS AppModel behavior.
 public sealed class TrayApp : ApplicationContext
 {
-    public string Version => "0.1.3";
+    public string Version => "0.1.4";
     public AppConfig Config { get; private set; }
     public Dictionary<Guid, RepoAssessment> Assessments { get; } = new();
     public HashSet<Guid> ExpandedProjects { get; } = new();
@@ -24,6 +24,7 @@ public sealed class TrayApp : ApplicationContext
     private SettingsForm? _settingsForm;
     private readonly GitLabClient _client = new();
     private readonly System.Windows.Forms.Timer _pollTimer = new();
+    private readonly System.Windows.Forms.Timer _promoteTimer = new() { Interval = 3000 };
     private readonly System.Windows.Forms.Timer _tickTimer = new() { Interval = 250 };
     private bool _blinkPhaseOn = true;
     private int _tickCount;
@@ -42,6 +43,15 @@ public sealed class TrayApp : ApplicationContext
         _tickTimer.Start();
         RestartPollTimer();
         UpdateTrayIcon();
+        // Windows creates the NotifyIconSettings entries after the
+        // icons first appear; promote with a short delay, and again
+        // after config changes add new project icons.
+        _promoteTimer.Tick += (_, _) =>
+        {
+            _promoteTimer.Stop();
+            TrayPromoter.PromoteOwnIcons();
+        };
+        SchedulePromote();
         _ = RefreshNowAsync();
     }
 
@@ -109,11 +119,18 @@ public sealed class TrayApp : ApplicationContext
         _settingsForm.Show();
     }
 
+    private void SchedulePromote()
+    {
+        _promoteTimer.Stop();
+        _promoteTimer.Start();
+    }
+
     public void SaveConfig()
     {
         ConfigStore.Save(Config);
         RestartPollTimer();
         UpdateTrayIcon();
+        SchedulePromote();
     }
 
     public async Task RefreshNowAsync()
