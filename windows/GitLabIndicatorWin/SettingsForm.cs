@@ -34,6 +34,13 @@ public sealed class SettingsForm : Form
         _baseUrlBox.SetBounds(12, y, 420, 24);
         _baseUrlBox.PlaceholderText = "https://gitlab.example.com";
         _baseUrlBox.Text = _app.Config.BaseUrl;
+        // Same save logic as macOS: fields apply on focus loss and
+        // Enter, toggles apply on switch, closing applies the rest.
+        _baseUrlBox.Leave += (_, _) => ApplyConnectionSettings();
+        _baseUrlBox.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Enter) ApplyConnectionSettings();
+        };
         Controls.Add(_baseUrlBox);
         y += 34;
 
@@ -53,18 +60,21 @@ public sealed class SettingsForm : Form
         _intervalBox.Minimum = 5;
         _intervalBox.Maximum = 3600;
         _intervalBox.Value = Math.Clamp(_app.Config.PollIntervalSeconds, 5, 3600);
+        _intervalBox.Leave += (_, _) => ApplyConnectionSettings();
         Controls.Add(_intervalBox);
         y += 34;
 
         _blinkCheck.SetBounds(12, y, 300, 22);
         _blinkCheck.Text = "Мигание при сборке";
         _blinkCheck.Checked = _app.Config.BlinkEnabled;
+        _blinkCheck.CheckedChanged += (_, _) => ApplyConnectionSettings();
         Controls.Add(_blinkCheck);
         y += 26;
 
         _symbolsCheck.SetBounds(12, y, 300, 22);
         _symbolsCheck.Text = "Знаки состояния на кружках";
         _symbolsCheck.Checked = _app.Config.StateSymbolsEnabled;
+        _symbolsCheck.CheckedChanged += (_, _) => ApplyConnectionSettings();
         Controls.Add(_symbolsCheck);
         y += 26;
 
@@ -234,15 +244,26 @@ public sealed class SettingsForm : Form
         _ = _app.RefreshNowAsync();
     }
 
-    private void OnClosing(object? sender, FormClosingEventArgs e)
+    private void ApplyConnectionSettings()
     {
+        var changed =
+            _app.Config.BaseUrl != _baseUrlBox.Text.Trim() ||
+            _app.Config.PollIntervalSeconds != (int)_intervalBox.Value ||
+            _app.Config.BlinkEnabled != _blinkCheck.Checked ||
+            _app.Config.StateSymbolsEnabled != _symbolsCheck.Checked;
+        if (!changed) return;
         _app.Config.BaseUrl = _baseUrlBox.Text.Trim();
         _app.Config.PollIntervalSeconds = (int)_intervalBox.Value;
         _app.Config.BlinkEnabled = _blinkCheck.Checked;
         _app.Config.StateSymbolsEnabled = _symbolsCheck.Checked;
-        SetAutostart(_autostartCheck.Checked);
         _app.SaveConfig();
         _ = _app.RefreshNowAsync();
+    }
+
+    private void OnClosing(object? sender, FormClosingEventArgs e)
+    {
+        ApplyConnectionSettings();
+        SetAutostart(_autostartCheck.Checked);
     }
 
     private static bool IsAutostartEnabled()
