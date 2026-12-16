@@ -6,13 +6,20 @@ namespace GitLabIndicatorWin;
 // Mirrors the macOS AppModel behavior.
 public sealed class TrayApp : ApplicationContext
 {
-    public string Version => "0.1.1";
+    public string Version => "0.1.3";
     public AppConfig Config { get; private set; }
     public Dictionary<Guid, RepoAssessment> Assessments { get; } = new();
     public HashSet<Guid> ExpandedProjects { get; } = new();
     public float ArcRotation { get; private set; }
 
-    private readonly NotifyIcon _trayIcon;
+    // One tray icon per project: a Windows tray icon is a small
+    // square, and several circles inside one icon shrink to dots.
+    // With no projects a single placeholder icon stays.
+    private readonly Dictionary<Guid, NotifyIcon> _projectIcons = new();
+    private readonly Dictionary<Guid, Icon> _projectIconImages = new();
+    private NotifyIcon? _placeholderIcon;
+    private Icon? _placeholderImage;
+    private readonly ContextMenuStrip _menu = new();
     private readonly PanelForm _panel;
     private SettingsForm? _settingsForm;
     private readonly GitLabClient _client = new();
@@ -20,27 +27,15 @@ public sealed class TrayApp : ApplicationContext
     private readonly System.Windows.Forms.Timer _tickTimer = new() { Interval = 250 };
     private bool _blinkPhaseOn = true;
     private int _tickCount;
-    private Icon? _currentIcon;
     private bool _pollInFlight;
 
     public TrayApp()
     {
         Config = ConfigStore.Load();
         _panel = new PanelForm(this);
-        _trayIcon = new NotifyIcon
-        {
-            Visible = true,
-            Text = "GitLab Indicator"
-        };
-        _trayIcon.MouseClick += (_, e) =>
-        {
-            if (e.Button == MouseButtons.Left) TogglePanel();
-        };
-        var menu = new ContextMenuStrip();
-        menu.Items.Add("Обновить сейчас", null, (_, _) => _ = RefreshNowAsync());
-        menu.Items.Add("Настройки", null, (_, _) => OpenSettings());
-        menu.Items.Add("Выход", null, (_, _) => ExitApp());
-        _trayIcon.ContextMenuStrip = menu;
+        _menu.Items.Add("Обновить сейчас", null, (_, _) => _ = RefreshNowAsync());
+        _menu.Items.Add("Настройки", null, (_, _) => OpenSettings());
+        _menu.Items.Add("Выход", null, (_, _) => ExitApp());
 
         _pollTimer.Tick += (_, _) => _ = RefreshNowAsync();
         _tickTimer.Tick += OnTick;
@@ -95,6 +90,9 @@ public sealed class TrayApp : ApplicationContext
             _panel.Hide();
             return;
         }
+        // The click that deactivated the panel arrives after the
+        // panel already hid itself: that click means "close".
+        if (_panel.JustHiddenByDeactivate) return;
         ExpandedProjects.Clear();
         foreach (var project in Config.Projects) ExpandedProjects.Add(project.Id);
         _panel.ShowNearTray();
@@ -137,28 +135,88 @@ public sealed class TrayApp : ApplicationContext
         }
         UpdateTrayIcon();
         _panel.RefreshPanel();
+        // Settings shows live statuses too: refresh its tree texts
+        // in place, without losing the selection.
+        if (_settingsForm is { IsDisposed: false })
+            _settingsForm.RefreshStatuses();
+    }
+
+    private NotifyIcon CreateTrayIcon()
+    {
+        var icon = new NotifyIcon { Visible = true, ContextMenuStrip = _menu };
+        icon.MouseClick += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left) TogglePanel();
+        };
+        return icon;
+    }
+
+    private void SyncTrayIcons()
+    {
+        var wanted = Config.Projects.Select(p => p.Id).ToHashSet();
+        foreach (var id in _projectIcons.Keys.Where(id => !wanted.Contains(id)).ToList())
+        {
+            _projectIcons[id].Visible = false;
+            _projectIcons[id].Dispose();
+            _projectIcons.Remove(id);
+            if (_projectIconImages.Remove(id, out var image)) image.Dispose();
+        }
+        foreach (var project in Config.Projects)
+        {
+            if (!_projectIcons.ContainsKey(project.Id))
+                _projectIcons[project.Id] = CreateTrayIcon();
+        }
+        if (Config.Projects.Count == 0)
+        {
+            _placeholderIcon ??= CreateTrayIcon();
+            _placeholderIcon.Visible = true;
+        }
+        else if (_placeholderIcon is not null)
+        {
+            _placeholderIcon.Visible = false;
+            _placeholderIcon.Dispose();
+            _placeholderIcon = null;
+            _placeholderImage?.Dispose();
+            _placeholderImage = null;
+        }
     }
 
     private void UpdateTrayIcon()
     {
-        var states = Config.Projects.Select(ProjectState).ToList();
+        SyncTrayIcons();
         var blinkDimmed = Config.BlinkEnabled && !_blinkPhaseOn;
-        var icon = IconDrawing.BuildTrayIcon(states, Config.StateSymbolsEnabled, ArcRotation, blinkDimmed);
-        _trayIcon.Icon = icon;
-        _currentIcon?.Dispose();
-        _currentIcon = icon;
-
-        var worst = RepoStatePriority.Worst(states.Where(s => s is not null).Select(s => s!.Value));
-        var text = Config.Projects.Count == 0
-            ? "GitLab Indicator: проектов нет, открой настройки"
-            : $"GitLab Indicator: {StateMapper.ProjectVerdictLine(worst) ?? "все пайплайны успешные"}";
-        _trayIcon.Text = text.Length > 63 ? text[..63] : text;
+        foreach (var project in Config.Projects)
+        {
+            var state = ProjectState(project);
+            var icon = IconDrawing.BuildProjectIcon(state, Config.StateSymbolsEnabled, ArcRotation, blinkDimmed);
+            _projectIcons[project.Id].Icon = icon;
+            if (_projectIconImages.TryGetValue(project.Id, out var old)) old.Dispose();
+            _projectIconImages[project.Id] = icon;
+            var text = $"{project.Name}: {StateMapper.ProjectVerdictLine(state) ?? "все пайплайны успешные"}";
+            _projectIcons[project.Id].Text = text.Length > 63 ? text[..63] : text;
+        }
+        if (_placeholderIcon is not null)
+        {
+            var icon = IconDrawing.BuildProjectIcon(null, false, 0, false);
+            _placeholderIcon.Icon = icon;
+            _placeholderImage?.Dispose();
+            _placeholderImage = icon;
+            _placeholderIcon.Text = "GitLab Indicator: проектов нет, открой настройки";
+        }
     }
 
     public void ExitApp()
     {
-        _trayIcon.Visible = false;
-        _trayIcon.Dispose();
+        foreach (var icon in _projectIcons.Values)
+        {
+            icon.Visible = false;
+            icon.Dispose();
+        }
+        if (_placeholderIcon is not null)
+        {
+            _placeholderIcon.Visible = false;
+            _placeholderIcon.Dispose();
+        }
         Application.Exit();
     }
 }

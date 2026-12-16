@@ -81,6 +81,8 @@ public sealed class SettingsForm : Form
         _autostartCheck.SetBounds(12, y, 300, 22);
         _autostartCheck.Text = "Запускать при входе в Windows";
         _autostartCheck.Checked = IsAutostartEnabled();
+        // Toggles apply on switch, like the other checkboxes.
+        _autostartCheck.CheckedChanged += (_, _) => SetAutostart(_autostartCheck.Checked);
         Controls.Add(_autostartCheck);
         y += 32;
 
@@ -150,6 +152,24 @@ public sealed class SettingsForm : Form
             }
             node.Expand();
             _tree.Nodes.Add(node);
+        }
+    }
+
+    /// Update repository status texts after a poll, in place, so
+    /// the selection and expansion survive. Without this the tree
+    /// keeps showing "статус ещё не получен" after adding a repo.
+    public void RefreshStatuses()
+    {
+        foreach (TreeNode projectNode in _tree.Nodes)
+        {
+            foreach (TreeNode repoNode in projectNode.Nodes)
+            {
+                if (repoNode.Tag is RepositoryConfig repo)
+                {
+                    var assessment = _app.Assessments.GetValueOrDefault(repo.Id);
+                    repoNode.Text = $"{repo.DisplayName} — {StateMapper.StateText(assessment)}";
+                }
+            }
         }
     }
 

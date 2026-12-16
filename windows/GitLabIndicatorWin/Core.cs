@@ -216,6 +216,10 @@ public static class ConfigStore
     public static void Save(AppConfig config)
     {
         Directory.CreateDirectory(DirectoryPath);
-        File.WriteAllText(FilePath, JsonSerializer.Serialize(config, Options));
+        // Write via a temp file so a crash mid-write cannot leave
+        // a truncated config behind.
+        var tempPath = FilePath + ".tmp";
+        File.WriteAllText(tempPath, JsonSerializer.Serialize(config, Options));
+        File.Move(tempPath, FilePath, overwrite: true);
     }
 }

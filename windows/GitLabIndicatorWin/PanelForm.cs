@@ -12,10 +12,14 @@ public sealed class PanelForm : Form
     private readonly ToolTip _toolTip = new();
     private readonly List<Row> _rows = new();
     private int _hoverRow = -1;
+    private int _scrollOffset;
+    private DateTime _hiddenByDeactivateAt = DateTime.MinValue;
     private const int PanelWidth = 380;
     private const int ProjectRowHeight = 44;
     private const int RepoRowHeight = 46;
     private const int FooterHeight = 40;
+    private const int MaxPanelHeight = 560;
+    private const int RowsTop = 8;
 
     private abstract record Row;
     private sealed record ProjectRow(ProjectConfig Project) : Row;
@@ -33,15 +37,39 @@ public sealed class PanelForm : Form
         MouseMove += OnMouseMove;
         MouseLeave += (_, _) => SetHover(-1);
         MouseClick += OnMouseClick;
-        Deactivate += (_, _) => Hide();
+        MouseWheel += OnMouseWheel;
+        Deactivate += (_, _) =>
+        {
+            // Clicking the tray icon deactivates the panel before the
+            // tray MouseClick fires; remember when, so the click that
+            // follows closes the panel instead of reopening it.
+            _hiddenByDeactivateAt = DateTime.UtcNow;
+            Hide();
+        };
     }
+
+    /// True when the panel was hidden by deactivation a moment ago:
+    /// the tray click arriving right after means "close", not "open".
+    public bool JustHiddenByDeactivate =>
+        (DateTime.UtcNow - _hiddenByDeactivateAt).TotalMilliseconds < 300;
+
+    private const int EmptyContentHeight = 132;
+    private Rectangle EmptyButtonRect => new(Width / 2 - 90, RowsTop + 88, 180, 30);
+
+    private int ContentHeight => _app.Config.Projects.Count == 0
+        ? EmptyContentHeight
+        : _rows.Sum(RowHeight);
+    private int ViewportHeight => Height - FooterHeight - RowsTop - 8;
+    private int MaxScrollOffset => Math.Max(0, ContentHeight - ViewportHeight);
 
     public void ShowNearTray()
     {
         RebuildRows();
-        var area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
-        var height = Math.Min(560, _rows.Sum(RowHeight) + FooterHeight + 16);
-        Height = height;
+        _scrollOffset = 0;
+        // The tray may live on a secondary monitor: anchor the panel
+        // to the screen under the cursor, not always the primary one.
+        var area = Screen.FromPoint(Cursor.Position).WorkingArea;
+        Height = Math.Min(MaxPanelHeight, ContentHeight + FooterHeight + 16);
         Location = new Point(area.Right - Width - 12, area.Bottom - Height - 12);
         Show();
         Activate();
@@ -52,6 +80,27 @@ public sealed class PanelForm : Form
     {
         if (!Visible) return;
         RebuildRows();
+        ResizeToContent();
+        Invalidate();
+    }
+
+    // Expanding/collapsing a project changes the row count: keep the
+    // panel height matched to the content, bottom edge anchored.
+    private void ResizeToContent()
+    {
+        var desired = Math.Min(MaxPanelHeight, ContentHeight + FooterHeight + 16);
+        if (desired == Height) return;
+        var bottom = Bottom;
+        Height = desired;
+        Top = bottom - Height;
+        _scrollOffset = Math.Clamp(_scrollOffset, 0, MaxScrollOffset);
+    }
+
+    private void OnMouseWheel(object? sender, MouseEventArgs e)
+    {
+        if (MaxScrollOffset == 0) return;
+        _scrollOffset = Math.Clamp(_scrollOffset - Math.Sign(e.Delta) * 40, 0, MaxScrollOffset);
+        SetHover(RowIndexAt(e.Y));
         Invalidate();
     }
 
@@ -73,7 +122,8 @@ public sealed class PanelForm : Form
 
     private int RowIndexAt(int y)
     {
-        var top = 8;
+        if (y >= Height - FooterHeight) return -1;
+        var top = RowsTop - _scrollOffset;
         for (var i = 0; i < _rows.Count; i++)
         {
             var height = RowHeight(_rows[i]);
@@ -106,7 +156,15 @@ public sealed class PanelForm : Form
         Invalidate();
     }
 
-    private void OnMouseMove(object? sender, MouseEventArgs e) => SetHover(RowIndexAt(e.Y));
+    private void OnMouseMove(object? sender, MouseEventArgs e)
+    {
+        if (_app.Config.Projects.Count == 0)
+        {
+            Cursor = EmptyButtonRect.Contains(e.Location) ? Cursors.Hand : Cursors.Default;
+            return;
+        }
+        SetHover(RowIndexAt(e.Y));
+    }
 
     private void OnMouseClick(object? sender, MouseEventArgs e)
     {
@@ -118,6 +176,12 @@ public sealed class PanelForm : Form
             if (e.X > Width - 270) { _ = _app.RefreshNowAsync(); return; }
             return;
         }
+        if (_app.Config.Projects.Count == 0 && EmptyButtonRect.Contains(e.Location))
+        {
+            Hide();
+            _app.OpenSettings();
+            return;
+        }
         var index = RowIndexAt(e.Y);
         if (index < 0) return;
         switch (_rows[index])
@@ -125,6 +189,7 @@ public sealed class PanelForm : Form
             case ProjectRow project:
                 _app.ToggleProject(project.Project.Id);
                 RebuildRows();
+                ResizeToContent();
                 Invalidate();
                 break;
             case RepoRow repo:
@@ -200,7 +265,11 @@ public sealed class PanelForm : Form
         using var secondaryBrush = new SolidBrush(Color.FromArgb(0x66, 0x66, 0x66));
         using var hoverBrush = new SolidBrush(Color.FromArgb(0x14, 0x00, 0x00, 0x00));
 
-        var y = 8;
+        // Rows scroll inside the viewport above the footer; long
+        // texts are ellipsized so they never run under the time.
+        var footerY = Height - FooterHeight;
+        g.SetClip(new Rectangle(0, RowsTop, Width, footerY - RowsTop));
+        var y = RowsTop - _scrollOffset;
         for (var i = 0; i < _rows.Count; i++)
         {
             var height = RowHeight(_rows[i]);
@@ -214,16 +283,16 @@ public sealed class PanelForm : Form
                     var project = projectRow.Project;
                     IconDrawing.DrawStateCircle(g, new RectangleF(12, y + 8, 26, 26),
                         _app.ProjectState(project), _app.Config.StateSymbolsEnabled, _app.ArcRotation);
-                    g.DrawString(project.Name, projectFont, primaryBrush, 46, y + 4);
+                    var time = StateMapper.RelativeTime(_app.ProjectLastUpdate(project));
+                    var timeWidth = time.Length > 0 ? g.MeasureString(time, statusFont).Width : 0;
+                    g.DrawString(Truncate(g, project.Name, projectFont, Width - 46 - 34 - timeWidth - 8),
+                        projectFont, primaryBrush, 46, y + 4);
                     var verdict = StateMapper.ProjectVerdictLine(_app.ProjectState(project));
                     if (verdict is not null)
-                        g.DrawString(verdict, statusFont, secondaryBrush, 46, y + 24);
-                    var time = StateMapper.RelativeTime(_app.ProjectLastUpdate(project));
+                        g.DrawString(Truncate(g, verdict, statusFont, Width - 46 - 14),
+                            statusFont, secondaryBrush, 46, y + 24);
                     if (time.Length > 0)
-                    {
-                        var size = g.MeasureString(time, statusFont);
-                        g.DrawString(time, statusFont, secondaryBrush, Width - size.Width - 34, y + 8);
-                    }
+                        g.DrawString(time, statusFont, secondaryBrush, Width - timeWidth - 34, y + 8);
                     var chevron = _app.ExpandedProjects.Contains(project.Id) ? "⌄" : "›";
                     g.DrawString(chevron, projectFont, secondaryBrush, Width - 26, y + 8);
                     break;
@@ -234,14 +303,15 @@ public sealed class PanelForm : Form
                     var assessment = _app.Assessments.GetValueOrDefault(repo.Id);
                     IconDrawing.DrawStateCircle(g, new RectangleF(26, y + 7, 30, 30),
                         assessment?.State, _app.Config.StateSymbolsEnabled, _app.ArcRotation);
-                    g.DrawString(repo.DisplayName, repoFont, primaryBrush, 64, y + 5);
-                    g.DrawString(StateMapper.StateText(assessment), statusFont, secondaryBrush, 64, y + 25);
                     var time = StateMapper.RelativeTime(assessment?.Pipeline?.UpdatedAt);
+                    var timeWidth = time.Length > 0 ? g.MeasureString(time, statusFont).Width : 0;
+                    var textWidth = Width - 64 - 14 - timeWidth - 8;
+                    g.DrawString(Truncate(g, repo.DisplayName, repoFont, textWidth),
+                        repoFont, primaryBrush, 64, y + 5);
+                    g.DrawString(Truncate(g, StateMapper.StateText(assessment), statusFont, textWidth),
+                        statusFont, secondaryBrush, 64, y + 25);
                     if (time.Length > 0)
-                    {
-                        var size = g.MeasureString(time, statusFont);
-                        g.DrawString(time, statusFont, secondaryBrush, Width - size.Width - 14, y + 14);
-                    }
+                        g.DrawString(time, statusFont, secondaryBrush, Width - timeWidth - 14, y + 14);
                     break;
                 }
             }
@@ -250,15 +320,49 @@ public sealed class PanelForm : Form
 
         if (_app.Config.Projects.Count == 0)
         {
-            g.DrawString("Проектов пока нет. Открой настройки и добавь проект.", statusFont, secondaryBrush, 14, 16);
+            // Empty state: hollow circle, two centered lines and a
+            // real button into settings, instead of one line of text
+            // colliding with the footer.
+            IconDrawing.DrawStateCircle(g, new RectangleF(Width / 2 - 15, RowsTop + 8, 30, 30),
+                null, false, 0);
+            var centered = new StringFormat { Alignment = StringAlignment.Center };
+            g.DrawString("Проектов пока нет", projectFont, primaryBrush,
+                new RectangleF(0, RowsTop + 44, Width, 22), centered);
+            g.DrawString("Добавь первый проект в настройках", statusFont, secondaryBrush,
+                new RectangleF(0, RowsTop + 66, Width, 20), centered);
+            using var buttonBrush = new SolidBrush(Color.FromArgb(0x1F, 0x75, 0xCB));
+            g.FillRectangle(buttonBrush, EmptyButtonRect);
+            using var buttonTextBrush = new SolidBrush(Color.White);
+            var buttonFormat = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            g.DrawString("Открыть настройки", statusFont, buttonTextBrush, EmptyButtonRect, buttonFormat);
+        }
+        g.ResetClip();
+
+        // Scrollbar thumb when the rows overflow the viewport.
+        if (MaxScrollOffset > 0)
+        {
+            var trackHeight = footerY - RowsTop - 8;
+            var thumbHeight = Math.Max(24, trackHeight * ViewportHeight / Math.Max(1, ContentHeight));
+            var thumbY = RowsTop + 4 + (trackHeight - thumbHeight) * _scrollOffset / MaxScrollOffset;
+            using var thumbBrush = new SolidBrush(Color.FromArgb(0xB8, 0xB8, 0xB8));
+            g.FillRectangle(thumbBrush, Width - 7, thumbY, 4, thumbHeight);
         }
 
-        // Footer.
-        var footerY = Height - FooterHeight;
+        // Footer: text labels instead of glyphs, so nothing depends
+        // on symbol-font fallback. Click zones match the labels.
         g.DrawLine(borderPen, 0, footerY, Width, footerY);
         g.DrawString($"Версия {_app.Version}", statusFont, secondaryBrush, 12, footerY + 11);
-        g.DrawString("⟳", projectFont, secondaryBrush, Width - 262, footerY + 8);
-        g.DrawString("⚙", projectFont, secondaryBrush, Width - 172, footerY + 8);
+        g.DrawString("Обновить", statusFont, secondaryBrush, Width - 262, footerY + 11);
+        g.DrawString("Настройки", statusFont, secondaryBrush, Width - 172, footerY + 11);
         g.DrawString("Выход", statusFont, primaryBrush, Width - 74, footerY + 11);
+    }
+
+    private static string Truncate(Graphics g, string text, Font font, float maxWidth)
+    {
+        if (maxWidth <= 0 || g.MeasureString(text, font).Width <= maxWidth) return text;
+        var trimmed = text;
+        while (trimmed.Length > 0 && g.MeasureString(trimmed + "…", font).Width > maxWidth)
+            trimmed = trimmed[..^1];
+        return trimmed + "…";
     }
 }

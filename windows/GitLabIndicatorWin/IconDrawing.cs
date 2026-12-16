@@ -62,7 +62,7 @@ public static class IconDrawing
 
         if (!showSymbol) return;
         var glyphColor = Color.FromArgb((int)(255 * alpha), Color.White);
-        using var glyphPen = new Pen(glyphColor, Math.Max(1.4f, rect.Width * 0.11f))
+        using var glyphPen = new Pen(glyphColor, Math.Max(2.2f, rect.Width * 0.13f))
         {
             StartCap = LineCap.Round,
             EndCap = LineCap.Round
@@ -117,33 +117,19 @@ public static class IconDrawing
         g.DrawString("!", font, textBrush, new RectangleF(rect.X, rect.Y + rect.Height * 0.28f, rect.Width, rect.Height * 0.6f), format);
     }
 
-    /// Tray icon: one circle per project inside the square icon.
-    /// Windows tray icons are square, unlike the macOS menu bar slot,
-    /// so circles sit side by side and shrink as projects are added.
-    public static Icon BuildTrayIcon(List<RepoState?> projectStates, bool showSymbol, float rotationDegrees, bool blinkDimmed)
+    /// Tray icon for one project: a single circle filling the icon.
+    /// Windows tray icons are small squares; several circles inside
+    /// one icon shrink to unreadable dots, so every project gets its
+    /// own tray icon at full size (0.1.3).
+    public static Icon BuildProjectIcon(RepoState? state, bool showSymbol, float rotationDegrees, bool blinkDimmed)
     {
         const int size = 64;
         using var bitmap = new Bitmap(size, size);
         using (var g = Graphics.FromImage(bitmap))
         {
             g.Clear(Color.Transparent);
-            if (projectStates.Count == 0)
-            {
-                DrawStateCircle(g, new RectangleF(6, 6, size - 12, size - 12), null, false, 0);
-            }
-            else
-            {
-                var diameter = Math.Min(size - 8, (size - 4) / projectStates.Count);
-                var totalWidth = diameter * projectStates.Count + 2 * (projectStates.Count - 1);
-                var x = (size - totalWidth) / 2f;
-                var y = (size - diameter) / 2f;
-                foreach (var state in projectStates)
-                {
-                    var alpha = blinkDimmed && state == RepoState.Building ? 0.35f : 1f;
-                    DrawStateCircle(g, new RectangleF(x, y, diameter, diameter), state, showSymbol, rotationDegrees, alpha);
-                    x += diameter + 2;
-                }
-            }
+            var alpha = blinkDimmed && state == RepoState.Building ? 0.35f : 1f;
+            DrawStateCircle(g, new RectangleF(4, 4, size - 8, size - 8), state, showSymbol, rotationDegrees, alpha);
         }
         var handle = bitmap.GetHicon();
         try
