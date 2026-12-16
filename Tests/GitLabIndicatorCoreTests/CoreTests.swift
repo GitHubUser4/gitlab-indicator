@@ -167,39 +167,14 @@ struct IdentifierParsingTests {
     }
 }
 
-struct ProjectStatusLineTests {
-    @Test func namesWorstRepository() {
-        let line = StateMapper.projectStatusLine(entries: [
-            (name: "frontend", assessment: RepoAssessment(state: .success)),
-            (name: "backend", assessment: RepoAssessment(state: .unavailable, detail: "нет связи с GitLab: репозиторий не найден, проверь путь вида group/project"))
-        ])
-        #expect(line == "backend: нет связи с GitLab: репозиторий не найден, проверь путь вида group/project")
-    }
-
-    @Test func failedBeatsUnavailableInLine() {
-        let line = StateMapper.projectStatusLine(entries: [
-            (name: "frontend", assessment: RepoAssessment(state: .unavailable, detail: "нет связи с GitLab")),
-            (name: "backend", assessment: RepoAssessment(state: .failed, detail: "прошлый билд упал, залит последний успешный"))
-        ])
-        #expect(line == "backend: прошлый билд упал, залит последний успешный")
-    }
-
-    @Test func buildingNamesBuildingRepository() {
-        let line = StateMapper.projectStatusLine(entries: [
-            (name: "frontend", assessment: RepoAssessment(state: .success)),
-            (name: "backend", assessment: RepoAssessment(state: .building))
-        ])
-        #expect(line == "backend: идёт сборка")
-    }
-
-    @Test func allSuccessOrUnassessedIsNil() {
-        #expect(StateMapper.projectStatusLine(entries: [
-            (name: "backend", assessment: RepoAssessment(state: .success))
-        ]) == nil)
-        #expect(StateMapper.projectStatusLine(entries: [
-            (name: "backend", assessment: nil)
-        ]) == nil)
-        #expect(StateMapper.projectStatusLine(entries: []) == nil)
+struct ProjectVerdictLineTests {
+    @Test func verdictsByState() {
+        #expect(StateMapper.projectVerdictLine(state: .success) == nil)
+        #expect(StateMapper.projectVerdictLine(state: .building) == "идёт сборка, стенд занят")
+        #expect(StateMapper.projectVerdictLine(state: .failed) == "стенд на последнем успешном билде")
+        #expect(StateMapper.projectVerdictLine(state: .attention) == "нужно внимание")
+        #expect(StateMapper.projectVerdictLine(state: .unavailable) == "нет связи с GitLab")
+        #expect(StateMapper.projectVerdictLine(state: nil) == "статус ещё не получен")
     }
 }
 

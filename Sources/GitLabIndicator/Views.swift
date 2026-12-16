@@ -87,7 +87,7 @@ struct PanelView: View {
 
     private var footer: some View {
         HStack(spacing: 10) {
-            Text("Версия 0.5.2")
+            Text("Версия 0.5.3")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             if model.isStale {
@@ -131,23 +131,45 @@ struct ProjectRow: View {
         model.expandedProjectIds.contains(project.id)
     }
 
-    /// Hover tooltip for the project row: overall state, the worst
-    /// repository with its reason, and every repository state.
+    /// Hover tooltip for the project row. It carries only what the
+    /// repository rows do not already show: the stand verdict, the
+    /// state counts across repositories, and the latest change.
+    /// Per-repository details live on the repository rows (0.5.3).
     private var projectTooltip: String {
         var lines: [String] = []
         switch model.projectState(project) {
-        case .success: lines.append("Проект: все пайплайны успешные")
-        case .building: lines.append("Проект: идёт сборка")
-        case .failed: lines.append("Проект: билд упал")
-        case .attention: lines.append("Проект: нужно внимание")
-        case .unavailable: lines.append("Проект: нет связи с GitLab")
-        case nil: lines.append("Проект: статус ещё не получен")
+        case .success: lines.append("\(project.name): стенд на последнем коде")
+        case .building: lines.append("\(project.name): идёт сборка, стенд занят")
+        case .failed: lines.append("\(project.name): стенд на последнем успешном билде")
+        case .attention: lines.append("\(project.name): нужно внимание")
+        case .unavailable: lines.append("\(project.name): нет связи с GitLab")
+        case nil: lines.append("\(project.name): статус ещё не получен")
         }
-        if let line = model.projectStatusLine(project) {
-            lines.append(line)
+
+        let states = project.repositories.compactMap { model.assessments[$0.id]?.state }
+        if !states.isEmpty {
+            var parts = ["Репозиториев: \(project.repositories.count)"]
+            let labels: [(RepoState, String)] = [
+                (.success, "успешно"),
+                (.building, "сборка"),
+                (.failed, "упало"),
+                (.attention, "внимание"),
+                (.unavailable, "нет связи")
+            ]
+            for (state, label) in labels {
+                let count = states.filter { $0 == state }.count
+                if count > 0 {
+                    parts.append("\(label) \(count)")
+                }
+            }
+            lines.append(parts.joined(separator: " · "))
         }
-        for repo in project.repositories {
-            lines.append("\(repo.displayName): \(stateText(model.assessments[repo.id]))")
+
+        let latest = project.repositories
+            .compactMap { repo in model.assessments[repo.id]?.pipeline?.updatedAt.map { (repo.displayName, $0) } }
+            .max { $0.1 < $1.1 }
+        if let latest {
+            lines.append("Последнее изменение: \(latest.0), \(relativeTime(latest.1))")
         }
         return lines.joined(separator: "\n")
     }
@@ -211,6 +233,7 @@ struct ProjectRow: View {
 struct RepositoryRow: View {
     @ObservedObject var model: AppModel
     var repo: RepositoryConfig
+    @State private var isHovering = false
 
     private var assessment: RepoAssessment? {
         model.assessments[repo.id]
@@ -252,6 +275,20 @@ struct RepositoryRow: View {
         .padding(.leading, 14)
         .padding(.trailing, 6)
         .padding(.vertical, 5)
+        // Hover highlight plus the pointing-hand cursor mark the row
+        // as clickable; no tooltip text explains it (0.5.3).
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(Color.primary.opacity(isHovering ? 0.08 : 0))
+        )
+        .onHover { hovering in
+            isHovering = hovering
+            if hovering {
+                NSCursor.pointingHand.push()
+            } else {
+                NSCursor.pop()
+            }
+        }
         .help(repositoryTooltip)
     }
 
@@ -261,9 +298,6 @@ struct RepositoryRow: View {
         var lines = ["\(repo.displayName): \(stateText(assessment))"]
         if let pipeline = assessment?.pipeline {
             lines.append("Пайплайн #\(pipeline.id), ветка main, обновлён \(relativeTime(pipeline.updatedAt))")
-        }
-        if assessment?.pipeline?.webUrl != nil {
-            lines.append("Клик — открыть пайплайн в браузере")
         }
         return lines.joined(separator: "\n")
     }

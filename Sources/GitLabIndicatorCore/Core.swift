@@ -185,23 +185,19 @@ public enum StateMapper {
         RepoState.worst(of: repoStates)
     }
 
-    /// One-line project status naming the worst repository, e.g.
-    /// "backend: нет связи с GitLab: HTTP 404". Nil when every assessed
-    /// repository is green or nothing is assessed yet.
-    public static func projectStatusLine(entries: [(name: String, assessment: RepoAssessment?)]) -> String? {
-        let assessed = entries.compactMap { entry in
-            entry.assessment.map { (name: entry.name, assessment: $0) }
+    /// Stand verdict for the line under the project name: what the
+    /// aggregate state means for using the stand. It never repeats
+    /// per-repository details, which the repository rows below show.
+    /// Nil for a green project: the icon says it all.
+    public static func projectVerdictLine(state: RepoState?) -> String? {
+        switch state {
+        case .success: return nil
+        case .building: return "идёт сборка, стенд занят"
+        case .failed: return "стенд на последнем успешном билде"
+        case .attention: return "нужно внимание"
+        case .unavailable: return "нет связи с GitLab"
+        case nil: return "статус ещё не получен"
         }
-        guard let worst = RepoState.worst(of: assessed.map { $0.assessment.state }),
-              worst != .success else {
-            return nil
-        }
-        guard let offender = assessed.first(where: { $0.assessment.state == worst }) else {
-            return nil
-        }
-        let detail = offender.assessment.detail ?? (worst == .building ? "идёт сборка" : nil)
-        guard let detail else { return nil }
-        return "\(offender.name): \(detail)"
     }
 }
 

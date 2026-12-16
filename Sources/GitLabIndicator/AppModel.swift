@@ -59,12 +59,12 @@ final class AppModel: ObservableObject {
     }
 
     func projectStatusLine(_ project: ProjectConfig) -> String? {
-        // Status line only when there is a problem; it names the worst
-        // repository so the cause is visible without expanding the row.
+        // The line under the project name is the stand verdict: what
+        // the aggregate state means for using the stand. It never
+        // repeats per-repository details, which the rows below show
+        // (0.5.3). Green projects keep no line: the icon says it all.
         if isStale, projectState(project) != .success { return "данные устарели, обновляю" }
-        return StateMapper.projectStatusLine(
-            entries: project.repositories.map { (name: $0.displayName, assessment: assessments[$0.id]) }
-        )
+        return StateMapper.projectVerdictLine(state: projectState(project))
     }
 
     /// Expand every project so per-repository statuses are visible
